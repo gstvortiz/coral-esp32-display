@@ -20,6 +20,9 @@ O buzzer está **desativado por solicitação do usuário**.
 
 Veja [instalação, calibração, formato dos registros e testes](BIRDS.md).
 
+Para acompanhar no PC as mensagens do OLED recebidas por rádio e salvar a captura
+em CSV, veja [Receber o LoRa no PC](sub/README.md#receber-o-lora-no-pc).
+
 ## Organização
 
 ```text
