@@ -26,7 +26,7 @@ except ImportError:
 
 CP210X = (0x10C4, 0xEA60)
 FACTORY = bytes.fromhex('C000001A1744')  # 433 MHz, UART 9600 8N1, 2.4 kbps on air
-SEQUENCE = re.compile(r'#(\d+)')         # transmitter packets look like "LABSIS #12 t=34s"
+SEQUENCE = re.compile(r'^(?:LABSIS )?#(\d+)(?:\s|$)')
 UART_BAUDS = (1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200)
 AIR_RATES = ('0.3', '1.2', '2.4', '4.8', '9.6', '19.2', '19.2', '19.2')
 PARITY = ('8N1', '8O1', '8E1', '8N1')
@@ -110,7 +110,7 @@ def read_module(port, write_factory):
     if version == b'\xC3\xC3\xC3' and params == b'\xC1\xC1\xC1':
         print('Voltou o próprio comando: o TXD do CP2102 está ligado no RXD dele (loopback). '
               'O CP2102 e a porta funcionam, então o problema está no lado do E32.')
-        return 0
+        return 1
     if len(params) != 6 or params[0] not in (0xC0, 0xC2):
         print('Sem resposta válida. Confira M0 e M1 no 3V3, TXD do E32 no RXD do CP2102, '
               'RXD do E32 no TXD do CP2102 e VCC no 5V. Para testar só o CP2102, tire o E32, '
@@ -119,6 +119,10 @@ def read_module(port, write_factory):
     baud, lines = describe(params)
     for line in lines:
         print('  ' + line)
+    if write_factory and (echoed != FACTORY or params != FACTORY):
+        print('Falha ao restaurar: o eco da gravação e a releitura devem confirmar {}.'.format(
+            hexdump(FACTORY)), file=sys.stderr)
+        return 1
     if params[1:] != FACTORY[1:]:
         print('  Diferente do padrão de fábrica (C0 00 00 1A 17 44). --padrao restaura.')
     extra = '' if baud == 9600 else ' e rode com --baud {}'.format(baud)
@@ -136,7 +140,7 @@ class Counter:
 
     def update(self, text):
         self.received += 1
-        match = SEQUENCE.search(text)
+        match = SEQUENCE.match(text)
         if not match:
             return 0, ''
         number = int(match.group(1))
@@ -208,7 +212,8 @@ def receive(port, baud, log_path):
     except KeyboardInterrupt:
         pass
     except serial.SerialException as error:
-        print('A porta caiu ({}). O CP2102 foi desconectado?'.format(error))
+        print('Leitura da porta interrompida: {}'.format(error), file=sys.stderr)
+        return 1
     finally:
         ser.close()
         if log:

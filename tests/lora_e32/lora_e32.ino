@@ -31,6 +31,7 @@ constexpr int PIN_E32_RXD = 2;    // ESP32 TX
 constexpr int PIN_E32_AUX = 34;
 constexpr int PIN_E32_MODE = 5;   // M0 and M1 bridged on the module header
 constexpr uint32_t AUTO_PERIOD_MS = 2000;
+constexpr uint8_t FACTORY[] = {0xC0, 0x00, 0x00, 0x1A, 0x17, 0x44};
 // Range-test mode: transmit every 2 s right after power-up, with no serial monitor.
 // The antenna must be connected before powering the board. false = only /tx and /auto.
 constexpr bool AUTO_TX_AT_BOOT = true;
@@ -40,6 +41,7 @@ Adafruit_SSD1306 oled(128, 64, &Wire, -1);
 
 uint8_t params[6] = {0};
 bool moduleOk = false, oledOk = false, autoTx = false;
+bool normalModeReady = false;
 uint32_t uartBaud = 0, uartFormat = 0;   // currently open UART settings
 uint32_t normalBaud = 9600, normalFormat = SERIAL_8N1;
 uint32_t txCount = 0, rxCount = 0, lastAuto = 0, lastRadioByte = 0;
@@ -66,21 +68,24 @@ void openUart(uint32_t baud, uint32_t format) {
 
 // Configuration mode (M0 = M1 = 1) always talks 9600 8N1; normal mode uses SPED.
 bool setMode(bool config) {
+  normalModeReady = false;
   e32.flush();
-  waitAux(1000);  // the module finishes pending work before switching
+  if (waitAux(1000) < 0) return false;
   digitalWrite(PIN_E32_MODE, config ? HIGH : LOW);
   delay(5);
-  bool ready = waitAux(1500) >= 0;  // leaving configuration reloads parameters
+  if (waitAux(1500) < 0) return false;  // leaving configuration reloads parameters
   delay(10);                        // datasheet: mode valid 2 ms after AUX rises
   if (config) openUart(9600, SERIAL_8N1);
   else openUart(normalBaud, normalFormat);
   while (e32.available()) e32.read();
-  return ready;
+  normalModeReady = !config;
+  return true;
 }
 
 // No default arguments in this sketch: Arduino's generated prototypes would repeat them.
 size_t exchange(const uint8_t *command, size_t length, uint8_t *answer, size_t want,
                 uint32_t timeoutMs) {
+  if (waitAux(500) < 0) return 0;
   while (e32.available()) e32.read();
   e32.write(command, length);
   e32.flush();
@@ -90,7 +95,7 @@ size_t exchange(const uint8_t *command, size_t length, uint8_t *answer, size_t w
     if (e32.available()) answer[got++] = uint8_t(e32.read());
     else delay(1);
   }
-  waitAux(500);
+  if (waitAux(500) < 0) return 0;
   delay(5);
   return got;
 }
@@ -147,7 +152,12 @@ void drawOled() {
 
 bool readModule() {
   Serial.println("\n== Leitura do E32 (modo de configuração, 9600 8N1) ==");
-  if (!setMode(true)) Serial.println("  Aviso: AUX não subiu ao entrar na configuração.");
+  if (!setMode(true)) {
+    Serial.println("  Falha ao entrar na configuração: verifique AUX e repita /info.");
+    moduleOk = false;
+    drawOled();
+    return false;
+  }
   const uint8_t version[] = {0xC3, 0xC3, 0xC3}, read[] = {0xC1, 0xC1, 0xC1};
   uint8_t info[4], answer[6];
   size_t infoCount = exchange(version, sizeof(version), info, sizeof(info), 400);
@@ -176,8 +186,7 @@ bool readModule() {
                   option & 0x40 ? "push-pull" : "dreno aberto",
                   option & 0x04 ? "ligado" : "desligado",
                   unsigned((option >> 1) & 1), unsigned(option & 1), powerT20[option & 3]);
-    static const uint8_t factory[] = {0x00, 0x00, 0x1A, 0x17, 0x44};
-    if (memcmp(params + 1, factory, sizeof(factory)) != 0)
+    if (memcmp(params + 1, FACTORY + 1, sizeof(FACTORY) - 1) != 0)
       Serial.println("    Diferente do padrão de fábrica (C0 00 00 1A 17 44). /padrao restaura.");
     Serial.println("  OK: ESP32 e E32 conversando pela UART.");
   } else if (!infoCount && !paramCount) {
@@ -190,28 +199,41 @@ bool readModule() {
   } else {
     Serial.println("  Resposta incompleta ou inesperada: mau contato em TXD/RXD ou M0/M1 fora do nível alto.");
   }
-  setMode(false);
-  Serial.printf("  Modo normal (M0 = M1 = 0), UART %lu.\n", (unsigned long)normalBaud);
+  if (setMode(false)) {
+    Serial.printf("  Modo normal (M0 = M1 = 0), UART %lu.\n", (unsigned long)normalBaud);
+  } else {
+    Serial.println("  AUX não liberou o modo normal. Verifique o módulo e repita /info.");
+    moduleOk = false;
+  }
   drawOled();
   return moduleOk;
 }
 
 void writeDefaults() {
   Serial.println("\nGravando o padrão de fábrica C0 00 00 1A 17 44 (433 MHz, 2.4 kbps, potência máxima)...");
-  const uint8_t defaults[] = {0xC0, 0x00, 0x00, 0x1A, 0x17, 0x44};
-  uint8_t echoed[6];
-  setMode(true);
-  exchange(defaults, sizeof(defaults), echoed, sizeof(echoed), 600);  // the module echoes the frame
-  readModule();
+  uint8_t echoed[sizeof(FACTORY)];
+  bool confirmed = setMode(true) &&
+                   exchange(FACTORY, sizeof(FACTORY), echoed, sizeof(echoed), 600) == sizeof(echoed) &&
+                   memcmp(echoed, FACTORY, sizeof(FACTORY)) == 0;
+  if (readModule() && confirmed && memcmp(params, FACTORY, sizeof(FACTORY)) == 0)
+    Serial.println("Padrão de fábrica confirmado.");
+  else
+    Serial.println("Falha ao confirmar a restauração do padrão.");
 }
 
-void transmit(String text) {
-  if (!text.length()) return;
+bool transmit(String text) {
+  if (!text.length()) return false;
   if (text.length() > 56) text.remove(56);  // one radio packet carries up to 58 bytes
   text += '\n';
-  waitAux(1000);
+  if (!normalModeReady || waitAux(1000) < 0) {
+    Serial.println("Envio cancelado: confira AUX e o modo normal com /info.");
+    return false;
+  }
   uint32_t start = millis();
-  e32.write(reinterpret_cast<const uint8_t *>(text.c_str()), text.length());
+  if (e32.write(reinterpret_cast<const uint8_t *>(text.c_str()), text.length()) != text.length()) {
+    Serial.println("Falha ao enviar a linha completa pela UART.");
+    return false;
+  }
   long lowAt = -1, highAt = -1;
   while (millis() - start < 3000) {
     bool high = auxHigh();
@@ -228,13 +250,15 @@ void transmit(String text) {
   else
     Serial.printf("  AUX baixo de %ld a %ld ms: o módulo aceitou o pacote.\n", lowAt, highAt);
   drawOled();
+  return true;
 }
 
 void sendTestPacket() {
+  static uint32_t nextSequence = 1;
   char text[40];
-  snprintf(text, sizeof(text), "LABSIS #%lu t=%lus", (unsigned long)(txCount + 1),
+  snprintf(text, sizeof(text), "LABSIS #%lu t=%lus", (unsigned long)nextSequence,
            (unsigned long)(millis() / 1000));
-  transmit(text);
+  if (transmit(text)) ++nextSequence;
 }
 
 void printHelp() {

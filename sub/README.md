@@ -119,6 +119,41 @@ eventos; se o rádio não iniciar, o display continua funcionando. O código est
 - GPIO2 é pino de boot. Se a gravação pela USB falhar com "Failed to connect", segure
   o botão BOOT ou desconecte o E32 durante a gravação.
 
+### Receber o LoRa no PC
+
+Com o firmware normal rodando no transmissor, conecte **um segundo E32-433T20D**
+ao PC por um CP2102 com UART de 3,3 V. Use antenas nos dois módulos. No receptor,
+ligue VCC ao 5 V, GND ao GND, TXD ao RXD do adaptador e RXD ao TXD. Ligue M0 e M1
+ao GND para receber. Os dois rádios devem usar o mesmo canal e a mesma taxa no ar.
+
+Na raiz do repositório, com um ambiente Python ativo, instale o pySerial e liste as portas:
+
+```sh
+python3 -m pip install pyserial==3.5
+python3 tests/lora_e32/receiver.py --list
+```
+
+Use a porta USB **do receptor**. No exemplo abaixo, substitua `/dev/ttyUSB0` pela
+porta listada no seu PC (no Windows, por exemplo, `COM3`):
+
+```sh
+python3 tests/lora_e32/receiver.py --port /dev/ttyUSB0 --log captura.csv
+```
+
+O terminal mostra a hora local e o conteúdo de cada pacote. O CSV registra também
+as lacunas na numeração desde o primeiro pacote recebido. Use Ctrl+C para encerrar.
+Com um único CP2102 conectado, `--port` é opcional. Omita `--log` para acompanhar
+apenas no terminal.
+
+Para consultar os parâmetros do receptor, coloque M0 e M1 em 3,3 V e use `--info`.
+Nesse mesmo modo, `--padrao` grava os parâmetros de fábrica e confere o eco e a
+releitura. Volte M0 e M1 ao GND para retomar a captura.
+
+Para medir alcance com pacotes numerados a cada 2 s, há também um
+[sketch de bancada](../tests/lora_e32/lora_e32.ino). Gravá-lo no ESP32 substitui a
+aplicação do detector até que o firmware normal seja regravado. Para capturar as
+mensagens do detector, basta executar o receptor no PC.
+
 ## Manutenção e teste real
 
 ```sh
